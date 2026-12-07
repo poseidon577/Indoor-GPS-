@@ -165,7 +165,9 @@ def simulate_pose(room, rng, clean, paper_engine, hybrid_engine, stress=False):
     row["base_hybrid_iters"] = int(meta.get("iterations", 0))
 
     # leave-one-LED-out re-solve with the engine's own solver (nominal LED powers)
-    loo = loo_resolve(hybrid_engine._hybrid_solver(env), loc["distance_differences"], loc["tone_rss"], imu)
+    detected = {k: bool(row[f"feature_tone_detected_{k}"]) for k in LED_IDS}
+    loo = loo_resolve(hybrid_engine._hybrid_solver(env), loc["distance_differences"], loc["tone_rss"], imu,
+                      detected=detected)
     row["base_loo_x"], row["base_loo_y"], row["base_loo_z"] = (float(v) for v in loo["position"])
     row["base_loo_ok"] = int(loo["success"])
     row["base_loo_drop"] = int(loo["drop"])

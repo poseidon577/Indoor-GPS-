@@ -38,10 +38,18 @@ def rereference(rel: Dict[int, float], keep) -> Dict[Tuple[int, int], float]:
 
 
 def loo_resolve(solver, distance_differences: Dict[Tuple[int, int], float], rss: Dict[int, float],
-                normal: Optional[np.ndarray] = None, height_prior_m: Optional[float] = None) -> Dict[str, Any]:
+                normal: Optional[np.ndarray] = None, height_prior_m: Optional[float] = None,
+                detected: Optional[Dict[int, bool]] = None) -> Dict[str, Any]:
     """
     Hybrid re-solve on every subset that drops one LED; keeps the fit with the lowest
     cost per measurement.
+
+    detected: {led: tone stands 20 dB clear of the noise}. When exactly one LED is not
+    detected, only the subset without it is solved, since its phase is noise. This is the
+    physically right subset and costs one solve instead of four, but on the 7 Dec sample
+    it did not rescue more poses (32% vs 31% within 10 cm of 192 three-LED poses): most
+    of those also have a blocked LED heard by reflection, so two LEDs are bad and the
+    pose belongs to the learned fallback.
 
     solver: a HybridPositionSolver (IntegratedVLCLEngine._hybrid_solver(env) builds the
     engine's own one). Returns position, cost per measurement of the best and second-best
@@ -50,8 +58,10 @@ def loo_resolve(solver, distance_differences: Dict[Tuple[int, int], float], rss:
     """
     rel = ranges_from_differences(distance_differences)
     leds = sorted(set(rel) | {int(k) for k in rss})
+    undetected = [k for k in leds if detected is not None and not detected.get(k, True)]
+    drops = undetected if len(undetected) == 1 else leds
     subsets = []
-    for drop in leds:
+    for drop in drops:
         keep = [k for k in leds if k != drop]
         dd = rereference(rel, keep)
         r = {k: float(rss[k]) for k in keep if k in rss}

@@ -135,3 +135,19 @@ def test_generator_writes_gate_columns():
         assert row["base_loo_drop"] in (1, 2, 3, 4)
         # nothing derived from the truth sits among the inputs
         assert not any(k.startswith("feature_") and "err" in k for k in row)
+
+
+def test_loo_drops_an_undetected_led_even_if_keeping_it_costs_less():
+    p_true = (-0.15, 0.1, 1.0)
+    solver, dd, rss, n = _paper_solver_and_truth(p_true)
+    rel = ranges_from_differences(dd)
+    # LED 2 is out of view: its tone is noise (random phase, almost no power)
+    rel[2] += 0.37
+    rss_bad = dict(rss); rss_bad[2] = rss[2] * 1e-4
+    dd_bad = rereference(rel, [1, 2, 3, 4])
+    out = loo_resolve(solver, dd_bad, rss_bad, n, detected={1: True, 2: False, 3: True, 4: True})
+    assert out["drop"] == 2 and len(out["subsets"]) == 1
+    assert np.hypot(*(out["position"][:2] - np.array(p_true[:2]))) < 0.01
+    # two undetected LEDs: every subset is tried (none can be trusted; the gate decides)
+    out2 = loo_resolve(solver, dd_bad, rss_bad, n, detected={1: True, 2: False, 3: False, 4: True})
+    assert len(out2["subsets"]) == 4

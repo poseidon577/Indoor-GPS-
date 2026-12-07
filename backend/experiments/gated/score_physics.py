@@ -99,7 +99,7 @@ def main():
     ap.add_argument("--tune", required=True, help="rooms used only to pick the LOO threshold")
     ap.add_argument("--test", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--max-false-accept", type=float, default=0.05)
+    ap.add_argument("--max-false-accept", type=float, default=0.10)
     a = ap.parse_args()
     tune, test = pd.read_csv(a.tune), pd.read_csv(a.test)
     thr, info = pick_loo_threshold(tune, a.max_false_accept)

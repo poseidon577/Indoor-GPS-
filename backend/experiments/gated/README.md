@@ -4,9 +4,13 @@ Plan: "Gated hybrid localization: implementation plan" (Claude Doc, 7 Dec 2026).
 One localizer that answers every pose:
 
 1. Hybrid A-DPDOA + RSS fix (`VLCL_AI/localization/hybrid.py`) when a gate says it is healthy,
-   plus a residual-net correction (milestone 4).
+   plus a residual-net correction.
 2. Otherwise a leave-one-LED-out (LOO) hybrid re-solve (`physics.py`) when a gate says it is healthy.
-3. Otherwise a DeepSets fallback (milestone 4).
+3. Otherwise a DeepSets fallback.
+
+The gate is learned (G1: gradient-boosted trees on solver-quality features, isotonic calibration,
+thresholds tuned on validation rooms). A rule gate (G0: hybrid VALID, then LOO cost threshold) is
+the no-learning baseline. `localizer.py` wraps the whole cascade as one object.
 
 ## Files
 
@@ -20,8 +24,13 @@ One localizer that answers every pose:
 | `features.py` (M2) | Scale-free LED tokens, global features, physics-quality features, gate features; reads only `feature_*` / `base_*` columns |
 | `models.py` (M2) | `ResidualNet` (2-layer set transformer, correction capped at 15 cm, 107k parameters), `FallbackNet` (DeepSets, 86k), `beta_nll_loss` |
 | `train.py` (M2) | `ResidualModel`, `FallbackModel` (standardisation, early stopping on validation rooms, token dropout, failed-pose oversampling) and a smoke run routed by the rule gate G0 |
+| `gate.py` (M3) | `RuleGate` (G0), `LearnedGate` (G1: trees + isotonic, strict 1% false-accept thresholds, then `tune_for_cascade` on validation rooms), `soft_blend` (G2), permutation importance |
+| `localizer.py` (M4) | `GatedLocalizer`: `locate(df)`, `locate_frame(engine, ...)` on one live engine output, per-branch sigma calibration, save/load |
+| `evaluate.py` (M4-M5) | Protocols P2-P7, ablations, room bootstrap, slices, prediction dump |
+| `figures.py` (M4) | F2-F7 from `results/P4.json` and `results/p4_predictions_seed0.csv` |
 | `../../VLCL_AI/tests/test_gated_m1.py` | Ranges, reproducibility, exact re-referencing, LOO drops a corrupted LED, generator columns |
 | `../../VLCL_AI/tests/test_gated_m2.py` | Leakage guard, LED-order and scale invariance of tokens, permutation invariance and masking of both nets, residual cap, empty LED sets, training smoke |
+| `../../VLCL_AI/tests/test_gated_m3_m4.py` | Threshold picking, routes, calibrated probabilities, soft blend, localizer save/load, single-frame row equals generator row, metrics and bootstrap |
 
 ## Datasets
 
@@ -95,3 +104,28 @@ JSON: `results/m2_smoke.json`.
 Routing: 76% hybrid, 12% LOO (86% of those within 10 cm), 12% DeepSets (8% within 10 cm).
 With so little training data the residual net trims the tail but not yet the median, and the
 fallback is far from the 25 cm target; both are expected to improve with the 60-room set.
+
+## Milestones 3-5: full evaluation (cloud-scale data, 9 Dec 2026)
+
+Data (generated in the cloud, smaller than the plan's full size): training 24 procedural rooms x 300
+poses (room seeds 1000-1002), validation 12 procedural rooms x 250 (room seed 2000), test the 8 named
+rooms x 400, stress the 8 named rooms x 100. Copies in the project files under `indoor-gps/gated/data/`.
+
+```
+T="/tmp/m4/proc_tr_1000.csv /tmp/m4/proc_tr_1001.csv /tmp/m4/proc_tr_1002.csv"
+PYTHONPATH=. python experiments/gated/evaluate.py --train $T --val proc_val_small_r.csv --test rooms_v2_small_r.csv \
+    --stress stress.csv --protocols P4 P7 P5 P6 P2 P3 --seeds 0 1 2 --out experiments/gated/results     # ~12 min, 4 cores
+PYTHONPATH=. python experiments/gated/evaluate.py ... --protocols ablations                             # ~7 min
+PYTHONPATH=. python experiments/gated/figures.py --results experiments/gated/results --out experiments/gated/figures
+PYTHONPATH=. python experiments/gated/summarize.py --results experiments/gated/results > experiments/gated/results/summary.md
+```
+
+Headline (P4, mean of 3 seeds, share of all 3,200 test poses within 10 cm): hybrid solver 73.1%,
+hybrid + LOO rule 78.8%, gated with rule gate 84.6%, **gated with learned gate 88.3%** (sd 0.4),
+gate that knows the true error 88.9%. Room bootstrap 95% interval of the gain: +10.8 to +18.1 points.
+Every table is in [`results/summary.md`](results/summary.md); figures F2-F7 are in `figures/`.
+
+Caveats: the DeepSets fallback is weak on its own (12 cm median) and caps the result; the residual net
+removes wide_beam's bias but adds ~1.5 cm noise in paper_cell; sigma is cautious (53% inside 1 sigma,
+ideal 39%); the full-size dataset (60 rooms x 1,000 poses) has not been run yet.
+`p4_localizer_seed0.pkl` and `p4_predictions_seed0.csv` are not committed (git-ignored, copies in the project files).

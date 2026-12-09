@@ -34,7 +34,10 @@ class Scaler:
 
     def fit(self, x, axes):
         self.mu = x.mean(axis=axes, keepdims=True)[0] if x.ndim > 2 else x.mean(0)
-        self.sd = (x.std(axis=axes, keepdims=True)[0] if x.ndim > 2 else x.std(0)) + 1e-6
+        sd = x.std(axis=axes, keepdims=True)[0] if x.ndim > 2 else x.std(0)
+        # a feature that is constant in training (e.g. one beam angle in every training room) is
+        # only centred: dividing by ~0 would blow up any test room where it differs
+        self.sd = np.where(sd < 1e-3, 1.0, sd)
         return self
 
     def __call__(self, x):

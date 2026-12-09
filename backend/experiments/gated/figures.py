@@ -20,7 +20,7 @@ COLOR = {"gated_G1": "#257de0", "hybrid": "#f47230", "physics_G0": "#00b894", "f
          "gated_G0": "#ee7fac", "oracle_gate": "#9c9c9c"}
 LABEL = {"gated_G1": "Gated hybrid (learned gate)", "hybrid": "Hybrid solver alone",
          "physics_G0": "Hybrid + leave-one-out (rule)", "fallback_alone": "DeepSets alone",
-         "gated_G0": "Gated hybrid (rule gate)", "oracle_gate": "Perfect gate (upper bound)"}
+         "gated_G0": "Gated hybrid (rule gate)", "oracle_gate": "Gate that knows the true error (reference)"}
 BRANCH = {"hybrid": ("#257de0", "hybrid + residual"), "loo": ("#00b894", "leave-one-out + residual"),
           "none": ("#f47230", "DeepSets fallback")}
 plt.rcParams.update({"font.size": 10, "axes.edgecolor": INK2, "axes.labelcolor": INK, "xtick.color": INK2,
@@ -61,7 +61,7 @@ def f3_by_leds(df, out):
         ax.bar_label(b, fmt="%.0f", fontsize=8, color=INK, padding=2)
     ax.set_xticks(range(3), [f"{g}\n({100 * m.mean():.0f}% of poses)" for g, m in groups])
     ax.set_ylabel("% of poses within 10 cm"); ax.set_ylim(0, 105)
-    ax.set_title("Where the gain comes from: poses with a hidden or unheard LED", loc="left", fontsize=10)
+    ax.set_title("Share within 10 cm by how many LEDs the phone hears", loc="left", fontsize=10)
     ax.legend(fontsize=8.5, loc="upper right"); ax.grid(axis="x", visible=False)
     fig.tight_layout(); fig.savefig(os.path.join(out, "F3_by_leds_detected.png")); plt.close(fig)
 
@@ -130,10 +130,10 @@ def f7_rooms(res, out):
     ax.hlines(y, h, g, color=GRID, lw=3)
     ax.scatter(h, y, s=50, color=COLOR["hybrid"], label=LABEL["hybrid"], zorder=3, edgecolor="white")
     ax.scatter(g, y, s=50, color=COLOR["gated_G1"], label=LABEL["gated_G1"], zorder=3, edgecolor="white")
-    ax.set_yticks(y, rooms); ax.set_xlabel("% of poses within 10 cm"); ax.set_xlim(-30, 100)
+    ax.set_yticks(y, rooms); ax.set_xlabel("% of poses within 10 cm"); ax.set_xlim(0, 100)
     ax.set_xticks(range(0, 101, 20))
     ax.set_title("Every unseen room, before and after the cascade", loc="left", fontsize=10)
-    ax.legend(fontsize=8.5, loc="lower right")
+    ax.legend(fontsize=8.5, loc="upper left")
     ax.grid(axis="y", visible=False)
     fig.tight_layout(); fig.savefig(os.path.join(out, "F7_per_room.png")); plt.close(fig)
 

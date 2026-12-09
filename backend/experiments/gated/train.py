@@ -62,7 +62,7 @@ def residual_inputs(df, which):
 
 
 def fallback_inputs(df):
-    s = F.layout_scale(df)
+    s = F.layout_scale(df) if F.OPTIONS["scale_free"] else np.ones(len(df))
     anchor = F.brightest_anchor(df)
     tok, mask, _ = F.led_tokens(df, anchor, s)
     return tok, mask, F.global_features(df, s), anchor, s
@@ -71,12 +71,15 @@ def fallback_inputs(df):
 # ── residual net ─────────────────────────────────────────────────────────────
 
 class ResidualModel:
-    def __init__(self, epochs=200, patience=25, lr=1e-3, batch=256, seed=0, attention_layers=2, cap_m=0.15):
+    def __init__(self, epochs=200, patience=25, lr=1e-3, batch=256, seed=0, attention_layers=2, cap_m=0.15,
+                 train_on="healthy"):
         self.cfg = dict(epochs=epochs, patience=patience, lr=lr, batch=batch, seed=seed,
-                        attention_layers=attention_layers, cap_m=cap_m)
+                        attention_layers=attention_layers, cap_m=cap_m, train_on=train_on)
 
-    def _stack(self, df):
+    def _stack(self, df, train_on="healthy"):
         h, l = healthy_anchor_rows(df)
+        if train_on == "all":                     # ablation: every hybrid fix, healthy or not
+            h, l = df, df.iloc[:0]
         parts = [residual_inputs(h, "hybrid") + (F.targets(h),), residual_inputs(l, "loo") + (F.targets(l),)]
         return [np.concatenate([p[i] for p in parts]) for i in range(6)]
 
@@ -86,7 +89,7 @@ class ResidualModel:
     def fit(self, train, val):
         c = self.cfg
         torch.manual_seed(c["seed"]); rng = np.random.default_rng(c["seed"])
-        tok, mask, glob, qual, anc, y = self._stack(train)
+        tok, mask, glob, qual, anc, y = self._stack(train, c["train_on"])
         self.st = Scaler().fit(tok.reshape(-1, tok.shape[2]), 0); self.st.mu = self.st.mu.reshape(1, 1, -1); self.st.sd = self.st.sd.reshape(1, 1, -1)
         self.sg = Scaler().fit(glob, 0); self.sq = Scaler().fit(qual, 0)
         T = self._tensors(tok, mask, glob, qual); Y = torch.tensor((y - anc).astype(np.float32))

@@ -30,6 +30,8 @@ GLOBAL_DIM = 6
 QUALITY_DIM = 4
 PHONE_Z_M = 0.85
 ALLOWED_PREFIXES = ("feature_", "base_")
+# Ablation switches (plan: Evaluation, ablations). Defaults are the full model.
+OPTIONS = {"scale_free": True, "reref_dd": True, "rel_rss": True}
 STATUSES = ("VALID", "INCONSISTENT_FIT", "TONE_NOT_DETECTED", "SOLVER_FAILED", "INSUFFICIENT_MEASUREMENTS")
 
 
@@ -107,12 +109,14 @@ def led_tokens(df, anchor: np.ndarray, scale: Optional[np.ndarray] = None):
     """(tokens (n, 4, 11), mask (n, 4) bool, scale (n,)) for LEDs relative to anchor (n, 3)."""
     n = len(df)
     s = layout_scale(df) if scale is None else np.asarray(scale, float)
+    if not OPTIONS["scale_free"]:
+        s = np.ones(n)
     pos = led_xyz(df)
     det = detected(df)
     r = _norm_rss(df)
     r_rel = r - (np.where(det, r, 0).sum(1, keepdims=True) / np.maximum(det.sum(1, keepdims=True), 1))
     dd1 = np.concatenate([np.zeros((n, 1)), cols(df, [f"feature_ddiff_{k}_1" for k in (2, 3, 4)])], axis=1)
-    ref = brightest_detected(df)
+    ref = brightest_detected(df) if OPTIONS["reref_dd"] else np.zeros(n, dtype=int)
     dd = dd1 - dd1[np.arange(n), ref][:, None]
     snr = np.stack([cols(df, [f"feature_tone_snr_{t}" for t in TONES_OF_LED[k]]).mean(1) for k in LEDS], axis=1)
     beam = np.radians(cols(df, [f"feature_led{k}_beam_deg" for k in LEDS]))
@@ -123,7 +127,7 @@ def led_tokens(df, anchor: np.ndarray, scale: Optional[np.ndarray] = None):
     tok[:, :, 0:3] = (pos - np.asarray(anchor, float)[:, None, :]) / s[:, None, None]
     tok[:, :, 3] = (pos[:, :, 2] - PHONE_Z_M) / s[:, None]
     tok[:, :, 4] = np.where(det, r, 0.0)
-    tok[:, :, 5] = np.where(det, r_rel, 0.0)
+    tok[:, :, 5] = np.where(det, r_rel, 0.0) if OPTIONS["rel_rss"] else 0.0
     tok[:, :, 6] = np.where(det, dd / s[:, None], 0.0)
     tok[:, :, 7] = np.where(det, snr / 100.0, 0.0)
     tok[:, :, 8] = det

@@ -16,8 +16,19 @@ Impairments (step 3B.1), each drawn per pose unless --clean:
   * IMU tilt error: 1 deg (the engine's IMU model).
   * Tilt U(0, 20) deg, phone height U(0.7, 1.2) m.
 
+Gated-hybrid columns (plan milestone 1): the hybrid solver's own quality numbers
+(base_hybrid_cost, _dd_rms_m, _rss_rms, _sigma_z, _in_fov, _n_height_cand, _iters), a
+leave-one-LED-out re-solve (base_loo_*, experiments/gated/physics.py), per-LED tone
+detection (feature_tone_detected_k), the physics errors as gate targets
+(label_err_hybrid_xy, label_err_loo_xy: never inputs), a 3 x 3 spatial block id
+(meta_block) and the room's LED spacing (meta_layout_scale_m).
+
 Usage (from backend/):
     PYTHONPATH=. python experiments/rooms/generate.py --per-room 2500 --out experiments/rooms/data/rooms.csv
+    # procedural rooms (training set of the gated hybrid)
+    PYTHONPATH=. python experiments/rooms/generate.py --procedural 60 --room-seed 1000 --per-room 1000 --out experiments/rooms/data/proc_train.csv
+    # stress conditions: ambient x 30-300, blockage probability 0.6
+    PYTHONPATH=. python experiments/rooms/generate.py --stress --per-room 500 --out experiments/rooms/data/stress.csv
 """
 import argparse
 import dataclasses
@@ -30,7 +41,9 @@ import pandas as pd
 from loguru import logger
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rooms import ROOMS, BY_NAME  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gated"))
+from rooms import ROOMS, BY_NAME, procedural_rooms, layout_scale  # noqa: E402
+from physics import loo_resolve  # noqa: E402
 
 from VLCL_AI.environment.room import Room
 from VLCL_AI.environment.led import LED
@@ -44,6 +57,8 @@ from VLCL_AI.localization.rss import RSSPositionSolver, calibrate_led_constants
 from VLCL_AI.environment.coordinate_system import infer_room_bounds
 
 LED_IDS = (1, 2, 3, 4)
+TONES_OF_LED = {1: (1, 5), 2: (2,), 3: (3,), 4: (4,)}
+MIN_TONE_SNR_DB = 20.0          # the integrated receiver's own detection threshold
 # Hybrid RSS weight. 0.02 beat 0.055 (the true spread) on a 192-pose check: 2.7 vs 3.3 cm median
 SIGMA_LOG_RSS = float(os.environ.get("HYBRID_SIGMA_LOG_RSS", "0.02"))
 
@@ -64,7 +79,7 @@ def block_leds(physics_state, blocked):
     return dataclasses.replace(physics_state, los_gains=los, total_gains=tot, received_powers=rxp)
 
 
-def simulate_pose(room, rng, clean, paper_engine, hybrid_engine):
+def simulate_pose(room, rng, clean, paper_engine, hybrid_engine, stress=False):
     x0, x1, y0, y1 = room.sample_area()
     x, y = rng.uniform(x0, x1), rng.uniform(y0, y1)
     z = rng.uniform(0.7, 1.2)
@@ -78,9 +93,9 @@ def simulate_pose(room, rng, clean, paper_engine, hybrid_engine):
         true_p = dict(nominal); ambient = 1.0; blocked = []
     else:
         true_p = {k: v * (1.0 + rng.normal(0.0, 0.05)) for k, v in nominal.items()}
-        ambient = rng.uniform(1.0, 30.0)
+        ambient = rng.uniform(30.0, 300.0) if stress else rng.uniform(1.0, 30.0)
         blocked = []
-        if rng.random() < 0.3:
+        if rng.random() < (0.6 if stress else 0.3):
             for i, (lx, ly) in enumerate(room.leds_xy):
                 ang = np.arctan2(ly - y, lx - x)
                 behind = abs((ang - (heading + np.pi) + np.pi) % (2 * np.pi) - np.pi) < np.radians(30)
@@ -96,7 +111,10 @@ def simulate_pose(room, rng, clean, paper_engine, hybrid_engine):
     physics.config["background_current"] = DEFAULT_BACKGROUND_CURRENT * ambient
     ph = block_leds(physics.step(env), blocked)
 
-    row = {"meta_room": room.name, "meta_tilt_deg": tilt, "meta_ambient_x": ambient,
+    bx = min(2, int(3 * (x - x0) / (x1 - x0))); by = min(2, int(3 * (y - y0) / (y1 - y0)))
+    row = {"meta_room": room.name, "meta_block": 3 * by + bx, "meta_layout_scale_m": layout_scale(room),
+           "meta_room_w": room.dims[0], "meta_room_l": room.dims[1], "meta_room_h": room.dims[2],
+           "meta_wall_reflectivity": room.wall_reflectivity, "meta_tilt_deg": tilt, "meta_ambient_x": ambient,
            "meta_blocked": len(blocked), "meta_leds_in_fov": int(sum(ph.los_gains[k] > 0 for k in LED_IDS)),
            "label_x": x, "label_y": y, "label_z": z}
     for k in LED_IDS:
@@ -118,6 +136,8 @@ def simulate_pose(room, rng, clean, paper_engine, hybrid_engine):
         row[f"feature_rss_{k}"] = loc["tone_rss"].get(k, 0.0)
     for i, snr in enumerate(loc["tone_snr_db"]):
         row[f"feature_tone_snr_{i + 1}"] = float(snr)
+    for k in LED_IDS:
+        row[f"feature_tone_detected_{k}"] = int(min(loc["tone_snr_db"][t - 1] for t in TONES_OF_LED[k]) >= MIN_TONE_SNR_DB)
     for (j, ref), dd in sorted(loc["distance_differences"].items()):
         row[f"feature_ddiff_{j}_{ref}"] = float(dd)
     imu = hybrid_engine._imu_normal(env)
@@ -132,6 +152,33 @@ def simulate_pose(room, rng, clean, paper_engine, hybrid_engine):
     cov = loc["solver_meta"].get("covariance")
     row["base_hybrid_sigma_xy"] = float(np.sqrt(cov[0, 0] + cov[1, 1])) if cov is not None else float("nan")
 
+    # the hybrid solver's own quality numbers (gate features)
+    meta = loc["solver_meta"]
+    row["base_hybrid_sigma_z"] = float(np.sqrt(cov[2, 2])) if cov is not None else float("nan")
+    row["base_hybrid_cost"] = float(meta.get("cost", float("nan")))
+    ddr = np.asarray(meta.get("dd_residual_m", []), float)
+    rsr = np.asarray(meta.get("rss_log_residual", []), float)
+    row["base_hybrid_dd_rms_m"] = float(np.sqrt(np.mean(ddr ** 2))) if ddr.size else float("nan")
+    row["base_hybrid_rss_rms"] = float(np.sqrt(np.mean(rsr ** 2))) if rsr.size else float("nan")
+    row["base_hybrid_in_fov"] = int(bool(meta.get("leds_in_fov_at_solution", False)))
+    row["base_hybrid_n_height_cand"] = len(meta.get("height_candidates_m", []))
+    row["base_hybrid_iters"] = int(meta.get("iterations", 0))
+
+    # leave-one-LED-out re-solve with the engine's own solver (nominal LED powers)
+    detected = {k: bool(row[f"feature_tone_detected_{k}"]) for k in LED_IDS}
+    loo = loo_resolve(hybrid_engine._hybrid_solver(env), loc["distance_differences"], loc["tone_rss"], imu,
+                      detected=detected)
+    row["base_loo_x"], row["base_loo_y"], row["base_loo_z"] = (float(v) for v in loo["position"])
+    row["base_loo_ok"] = int(loo["success"])
+    row["base_loo_drop"] = int(loo["drop"])
+    row["base_loo_cost"] = float(loo["cost_per_meas"])
+    row["base_loo_cost_gap"] = float(loo["cost_gap"])
+    row["base_loo_sigma_xy"] = float(loo["sigma_xy"])
+
+    # physics errors: gate targets only, never inputs
+    row["label_err_hybrid_xy"] = float(np.hypot(row["base_hybrid_x"] - x, row["base_hybrid_y"] - y))
+    row["label_err_loo_xy"] = float(np.hypot(row["base_loo_x"] - x, row["base_loo_y"] - y))
+
     # RSS + Newton baseline (proposal Task 1), 3D, nominal powers
     env_nom = dataclasses.replace(env, led_powers=nominal)
     C, m = calibrate_led_constants(env_nom)
@@ -143,7 +190,7 @@ def simulate_pose(room, rng, clean, paper_engine, hybrid_engine):
 
 
 def _worker(args):
-    room_name, seed, n, clean = args
+    room, seed, n, clean, stress = args
     logger.remove()
     logger.disable("VLCL_AI")
     rng = np.random.default_rng(seed)
@@ -153,8 +200,7 @@ def _worker(args):
     hybrid = IntegratedVLCLEngine()
     hybrid.loc_config.imu_seed = seed
     hybrid.loc_config.hybrid_sigma_log_rss = SIGMA_LOG_RSS
-    room = BY_NAME[room_name]
-    return [simulate_pose(room, rng, clean, paper, hybrid) for _ in range(n)]
+    return [simulate_pose(room, rng, clean, paper, hybrid, stress) for _ in range(n)]
 
 
 def main():
@@ -163,14 +209,18 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--clean", action="store_true", help="no impairments")
+    ap.add_argument("--stress", action="store_true", help="ambient x 30-300, blockage probability 0.6")
     ap.add_argument("--rooms", nargs="*", default=[r.name for r in ROOMS])
+    ap.add_argument("--procedural", type=int, default=0, help="use N procedural rooms instead of --rooms")
+    ap.add_argument("--room-seed", type=int, default=1000, help="seed of the procedural rooms")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
     a = ap.parse_args()
     chunk = 250
     jobs = []
-    for ri, name in enumerate(a.rooms):
+    rooms = procedural_rooms(a.procedural, a.room_seed) if a.procedural else [BY_NAME[n] for n in a.rooms]
+    for ri, room in enumerate(rooms):
         for ci, start in enumerate(range(0, a.per_room, chunk)):
-            jobs.append((name, a.seed * 100000 + ri * 1000 + ci, min(chunk, a.per_room - start), a.clean))
+            jobs.append((room, a.seed * 100000 + ri * 1000 + ci, min(chunk, a.per_room - start), a.clean, a.stress))
     with Pool(a.workers) as pool:
         rows = [r for part in pool.imap_unordered(_worker, jobs) for r in part]
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
